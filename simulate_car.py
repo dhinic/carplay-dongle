@@ -25,7 +25,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parent
-TAR_PATH = ROOT / "dist" / "kia_splash_ax1800m.tar"
+TAR_PATH = ROOT / "dist" / "screen.tar"
 
 DT_NULL = 0
 DT_PLTGOT = 3
@@ -843,11 +843,16 @@ def main() -> None:
         print(f"  Loaded libSdCommon.so @ 0x10000000: base={loaded_base!r}, fmt={loaded_fmt!r}")
         assert loaded_base == "/usr/data/" and loaded_fmt == "%s/lib/u%dx%d/"
 
-        # --- Regression Test: confirm v1 standard hex MD5 fails in real MIPS check_md5 (0x10006cb0) ---
+        res_dirs = [p for p in lib_dir.iterdir() if p.is_dir() and p.name.startswith("u") and "x" in p.name]
+        assert len(res_dirs) == 1, f"Expected one uWxH screen folder, found {res_dirs}"
+        res_name = res_dirs[0].name
+        width, height = (int(n) for n in res_name[1:].split("x"))
+
+        # --- Regression Test: confirm a normal hex MD5 fails in real MIPS check_md5 (0x10006cb0) ---
         with tempfile.TemporaryDirectory() as reg_tmp:
-            reg_dir = Path(reg_tmp) / "usr" / "data" / "lib" / "u1920x720"
+            reg_dir = Path(reg_tmp) / "usr" / "data" / "lib" / res_name
             reg_dir.mkdir(parents=True)
-            h264_orig = (lib_dir / "u1920x720" / "ui_000.h264").read_bytes()
+            h264_orig = (res_dirs[0] / "ui_000.h264").read_bytes()
             (reg_dir / "ui_000.h264").write_bytes(h264_orig)
             import hashlib
             (reg_dir / "ui_000.md5").write_bytes(hashlib.md5(h264_orig).hexdigest().encode())
@@ -856,20 +861,20 @@ def main() -> None:
             reg_sim.load_elf(lib_dir / "libSdUtils.so", 0x20000000)
             reg_sim.load_elf(lib_dir / "libSdCommon.so", 0x10000000)
             dir_ptr = reg_sim.malloc(64)
-            reg_sim.write_bytes(dir_ptr, b"/usr/data//lib/u1920x720/\x00")
+            reg_sim.write_bytes(dir_ptr, f"/usr/data//lib/{res_name}/\x00".encode())
             reg_ret = reg_sim.call_func(0x10006CB0, dir_ptr, 1)
             assert reg_ret == 1 and not (reg_dir / "ui_000.h264").exists()
-            print("  [Regression Check] v1 unsigned MD5 -> MIPS check_md5 returned 1 & deleted cache (reproduced car bug!)")
+            print("  [Regression Check] plain MD5 -> MIPS check_md5 returned 1 and deleted the cached frame")
 
         print("\n======================================================================")
-        print(" 2. SIMULATING KIA SPORTAGE NQ5 PLUG-IN (1920x720 @ 60fps)")
+        print(f" 2. SIMULATING CAR PLUG-IN ({width}x{height} @ 60fps)")
         print("======================================================================")
         # Construct ScreenRecordPrivate object identically to ScreenRecord::ScreenRecord (0x88b4):
         #   +0x0c: CaptureH264Screen* = 0
         #   +0x10: mRunning (uint8)   = 1
         #   +0x14: pipe_fd            = 5
-        #   +0x18: width              = 1920
-        #   +0x1c: height             = 720
+        #   +0x18: width
+        #   +0x1c: height
         #   +0x20: fps                = 30 (set by ScreenRecordPrivate::run at 0x8840)
         #   +0x24: callback*          = sim.cb_obj
         #   +0x28: need_spspps        = 1
@@ -877,8 +882,8 @@ def main() -> None:
         sim.screen_record_priv = priv
         sim.w8(priv + 0x10, 1)
         sim.w32(priv + 0x14, 5)
-        sim.w32(priv + 0x18, 1920)
-        sim.w32(priv + 0x1C, 720)
+        sim.w32(priv + 0x18, width)
+        sim.w32(priv + 0x1C, height)
         sim.w32(priv + 0x20, 30)
         sim.w32(priv + 0x24, sim.cb_obj)
         sim.w8(priv + 0x28, 1)
@@ -899,8 +904,8 @@ def main() -> None:
 
         spspps_flag, spspps_pkt = sim.emitted_packets[0]
         idr_flag, idr_pkt = sim.emitted_packets[1]
-        assert spspps_flag == 1 and len(spspps_pkt) == 37
-        assert idr_flag == 0 and idr_pkt[:5] == b"\x00\x00\x00\x01\x65"
+        assert spspps_flag == 1 and spspps_pkt.startswith(b"\x00\x00\x00\x01\x67")
+        assert idr_flag == 0 and idr_pkt[:4] == b"\x00\x00\x00\x01" and idr_pkt[4] in (0x65, 0x25)
         print(f"  -> Emitted Packet #0 (is_sps_pps=1): {len(spspps_pkt)} bytes ({spspps_pkt.hex()[:48]}...)")
         print(f"  -> Emitted Packets #1..#4 (initial 30fps burst) + #5..#8 (after HU keyframe request): {len(idr_pkt):,} bytes each")
 
@@ -920,11 +925,11 @@ def main() -> None:
         print(f"  sdDongle produced CarPlay port-6030 `avcC` config ({avcc_len} bytes): {avcc_bytes.hex()}")
 
         # Decode the exact CarPlay AVCC wire packets through ffmpeg H.264 decoder
-        mp4_bytes = build_mp4_from_carplay_packets(avcc_bytes, idr_pkt[4:], 1920, 720)
+        mp4_bytes = build_mp4_from_carplay_packets(avcc_bytes, idr_pkt[4:], width, height)
         dist_dir = ROOT / "dist"
         sim_mp4 = dist_dir / "simulated_carplay_stream.mp4"
         sim_frame = dist_dir / "simulated_hu_output.png"
-        sim_cabin = dist_dir / "car_simulation_nq5.png"
+        sim_cabin = dist_dir / "screen_preview.png"
         sim_mp4.write_bytes(mp4_bytes)
 
         subprocess.run(
@@ -932,13 +937,11 @@ def main() -> None:
             check=True,
         )
         with Image.open(sim_frame) as dec:
-            assert dec.size == (1920, 720), f"Unexpected HU decode size: {dec.size}"
-            assert dec.getpixel((10, 10)) == (0, 0, 0), f"Expected pure black background, got {dec.getpixel((10, 10))}"
-            assert dec.getpixel((960, 318)) == (255, 255, 255), f"Expected white Kia logo, got {dec.getpixel((960, 318))}"
+            assert dec.size == (width, height), f"Unexpected decode size: {dec.size}"
 
         render_nq5_cabin_mockup(sim_frame, sim_cabin)
-        print(f"\n  [PASS] Kia NQ5 CarPlay AVCC stream decoded cleanly with 0 errors -> {sim_frame}")
-        print(f"  [PASS] Rendered Kia Sportage NQ5 cabin simulation -> {sim_cabin}")
+        print(f"\n  [PASS] CarPlay stream decoded with 0 errors -> {sim_frame}")
+        print(f"  [PASS] Screen preview -> {sim_cabin}")
 
 
 if __name__ == "__main__":

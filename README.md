@@ -4,15 +4,14 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/dongle-AX1800M-111111" alt="AX1800M">
-  <img src="https://img.shields.io/badge/screen-1920%C3%97720-3DDC84" alt="1920 by 720">
   <img src="https://img.shields.io/badge/Python-3-3776AB?logo=python&logoColor=white" alt="Python 3">
   <img src="https://img.shields.io/badge/flasher-macOS-555555?logo=apple&logoColor=white" alt="macOS flasher">
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license">
 </p>
 
-**ekiy-carplay-splash** replaces the waiting screen on an EKIY wired-to-wireless CarPlay dongle. The dongle is an AX1800M board running SuDing firmware. While the phone is connecting, the car shows whatever H.264 frame is stored on the dongle. This repo builds that frame, checks it the way the dongle does, and flashes it.
+**carplay-dongle** is a small set of tools for an EKIY wired-to-wireless CarPlay dongle (AX1800M board, SuDing firmware). It builds the waiting screen the car shows while the phone connects, flashes that package, reads the dongle's version and logs, and can put the stock package back.
 
-The picture above is the default: a 1920×720 Kia splash for a Sportage NQ5. Pass your own image if the car is different.
+The picture above is the default screen, 1920×720, for a Kia Sportage NQ5. Pass your own image, and the width and height of your car's display, if it is different.
 
 <p align="center">
   <img src="docs/images/cabin.png" alt="The same frame drawn inside a wide dashboard screen" width="820">
@@ -22,12 +21,14 @@ The picture above is the default: a 1920×720 Kia splash for a Sportage NQ5. Pas
   <sub>Preview of the decoded frame in a wide screen. Not a photograph of the car.</sub>
 </p>
 
-## What you get
+## What you can do
 
-- **A still the car will actually decode.** One 1920×720 H.264 picture, High profile, the same layout the dongle's screen recorder writes.
-- **The dongle's own MD5 check, including its bug.** The checker sign-extends each digest byte. A normal MD5 hex string fails and the dongle deletes your file and goes back to the old screen.
-- **A dry-run flasher.** Upload and MD5 check first. Nothing is installed until you pass `--commit`. `--restore` puts the stock package back.
-- **A bench test.** `simulate_car.py` loads the package you just built and runs the dongle's MIPS code far enough to show the splash was accepted and the frame decodes.
+- **Waiting screen.** One H.264 still at the car's resolution, with the MD5 the dongle actually checks. A normal `md5` hex string fails that check, and the dongle deletes the file and shows the old screen again.
+- **Flash.** Upload first. Nothing is installed until `--commit`.
+- **Version.** `--verify` joins the dongle and prints its version. It does not install anything.
+- **Logs.** `--logs` saves the dongle's log zip under `logs_latest/`.
+- **Restore.** `--restore` sends the stock package back.
+- **Bench test.** `simulate_car.py` runs the dongle's MIPS code on the package you built and decodes the frame.
 
 ## Requirements
 
@@ -36,7 +37,7 @@ The picture above is the default: a 1920×720 Kia splash for a Sportage NQ5. Pas
 
 ## Stock package
 
-The builder starts from the dongle's own firmware package and patches one library inside it. That package is not in this repo. Put your copy at:
+The screen package is the dongle's own firmware with one library patched and one frame added. That stock file is not in this repo. Put your copy at:
 
 ```text
 vendor/ax_202610081657.bin
@@ -47,18 +48,42 @@ It is a GNU tar. The builder refuses anything whose MD5 is not `fa902131b3c7a11f
 ## Build
 
 ```bash
-git clone https://github.com/dhinic/ekiy-carplay-splash.git
-cd ekiy-carplay-splash
+git clone https://github.com/dhinic/carplay-dongle.git
+cd carplay-dongle
 python3 build_splash.py
 ```
 
-Use another picture, fitted onto a black 1920×720 frame:
+Another picture, at another size:
 
 ```bash
-python3 build_splash.py --image photo.png --caption ""
+python3 build_splash.py --image photo.png --caption "" --width 1920 --height 720
 ```
 
-This writes `dist/kia_splash_ax1800m.tar` and `dist/stock_restore_ax1800m.tar`.
+Width and height have to be the resolution the car negotiates. The dongle only plays the folder that matches, `u<width>x<height>`. This writes `dist/screen.tar` and `dist/stock.tar`.
+
+## Wi-Fi name
+
+`flash_dongle.sh` defaults to SSID `smartBOX-8F47`, password `88888888`, address `192.168.1.101`.
+
+`smartBOX-8F47` is the network **one** EKIY unit broadcasts. It is not a universal name. Each dongle emits its own `smartBOX-` name: it is printed on the unit, and it shows up as a Wi-Fi network when the dongle has USB power. Before you flash, set `DONGLE_SSID` to the name your dongle is actually emitting. If you leave the default and yours is different, the script joins the wrong network.
+
+```bash
+DONGLE_SSID=smartBOX-ABCD DONGLE_PASS=88888888 ./flash_dongle.sh
+```
+
+`88888888` is the password these units ship with, unless you changed it.
+
+## Flash, version, logs, restore
+
+```bash
+./flash_dongle.sh                 # upload dist/screen.tar, stop before install
+./flash_dongle.sh --commit        # install and reboot
+./flash_dongle.sh --verify        # print the version, install nothing
+./flash_dongle.sh --logs          # save logs
+./flash_dongle.sh --restore --commit
+```
+
+The first flash command waits for `file check success` and does not install. `--commit` installs and reboots.
 
 ## Check it before the car
 
@@ -66,28 +91,11 @@ This writes `dist/kia_splash_ax1800m.tar` and `dist/stock_restore_ax1800m.tar`.
 python3 simulate_car.py
 ```
 
-The script boots the tar you just built, runs `check_md5` and the screen-record path from `libSdCommon.so`, and decodes the frame the car would receive. A bad MD5 (the kind a normal `md5` tool prints) is rejected on purpose, which is the failure that put the old waiting screen back.
-
-## Flash
-
-Power the dongle from USB so its Wi-Fi is up. The defaults match one EKIY unit: SSID `smartBOX-8F47`, password `88888888`, address `192.168.1.101`. Override them if yours differs.
-
-```bash
-DONGLE_SSID=smartBOX-XXXX DONGLE_PASS=88888888 ./flash_dongle.sh
-./flash_dongle.sh --commit
-```
-
-The first command only uploads and waits for `file check success`. `--commit` installs and reboots. To go back:
-
-```bash
-./flash_dongle.sh --restore --commit
-```
-
-`--logs` saves the dongle's log zip under `logs_latest/`.
+The script boots `dist/screen.tar`, runs `check_md5` and the screen-record path from `libSdCommon.so`, and decodes the frame. It also shows that a normal MD5 hex string is rejected.
 
 ## How the picture gets onto the screen
 
-The car never sees a PNG. The dongle plays `ui_000.h264` from `/usr/data/lib/u1920x720/` and checks `ui_000.md5` first. If the check fails, it deletes the file and records the old UI off the framebuffer instead.
+The car never sees a PNG. The dongle plays `ui_000.h264` from `/usr/data/lib/u<width>x<height>/` and checks `ui_000.md5` first. If the check fails, it deletes the file and records the old UI off the framebuffer instead.
 
 Two details in that check matter:
 
@@ -98,9 +106,8 @@ On a 1920×720 screen the player has a save count of 1, so this is one still, re
 
 ## Limitations
 
-- Tested on one dongle: EKIY, platform AX1800M, `custom: suding`, in a Kia Sportage NQ5 at 1920×720.
+- Tried in one car: EKIY, platform AX1800M, `custom: suding`, Kia Sportage NQ5 at 1920×720. Other sizes can be packed; they have not been tried on a head unit.
 - The flasher talks to the dongle's update pages. It does not touch the phone's CarPlay session. After the phone connects, the car shows the phone, not this picture.
-- Other resolutions need their own `u<width>x<height>` file. This package only adds 1920×720.
 - Not affiliated with Kia, Apple, or EKIY. CarPlay is Apple's. The Kia emblem in the default picture is Kia's.
 
 ## License

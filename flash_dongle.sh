@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Upload and optionally install custom splash (or stock restore) firmware tar on smartBOX-8F47.
+# Talk to an AX1800M dongle over its Wi-Fi update pages.
 # Usage:
-#   ./flash_dongle.sh                  # DRY-RUN: upload + verify MD5 on dongle (does NOT install)
-#   ./flash_dongle.sh --commit         # Upload + verify MD5 + install + reboot dongle
-#   ./flash_dongle.sh --verify         # Post-flash health check: confirm AP + updated protocol_version
-#   ./flash_dongle.sh --logs           # Pull latest /usr/data/log/*.log zip off the dongle into logs_latest/
-#   ./flash_dongle.sh --restore        # DRY-RUN with stock_restore_ax1800m.tar
+#   ./flash_dongle.sh                  # DRY-RUN: upload dist/screen.tar and check MD5 (does NOT install)
+#   ./flash_dongle.sh --commit         # Upload, check MD5, install, reboot
+#   ./flash_dongle.sh --verify         # Connect and print the version. Installs nothing.
+#   ./flash_dongle.sh --logs           # Save /usr/data/log into logs_latest/
+#   ./flash_dongle.sh --restore        # DRY-RUN with dist/stock.tar
 #   ./flash_dongle.sh --restore --commit
+#
+# DONGLE_SSID defaults to smartBOX-8F47, the network one EKIY unit broadcasts.
+# Set it to the SSID your dongle is actually emitting (smartBOX-XXXX on the label).
 
 DONGLE_SSID="${DONGLE_SSID:-smartBOX-8F47}"
 DONGLE_PASS="${DONGLE_PASS:-88888888}"
@@ -16,7 +19,7 @@ DONGLE_IP="${DONGLE_IP:-192.168.1.101}"
 CHUNK_SIZE=10240
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-TAR_FILE="$SCRIPT_DIR/dist/kia_splash_ax1800m.tar"
+TAR_FILE="$SCRIPT_DIR/dist/screen.tar"
 COMMIT=0
 VERIFY_ONLY=0
 PULL_LOGS=0
@@ -26,7 +29,7 @@ for arg in "$@"; do
     --commit)  COMMIT=1 ;;
     --verify)  VERIFY_ONLY=1 ;;
     --logs)    PULL_LOGS=1 ;;
-    --restore) TAR_FILE="$SCRIPT_DIR/dist/stock_restore_ax1800m.tar" ;;
+    --restore) TAR_FILE="$SCRIPT_DIR/dist/stock.tar" ;;
     *.tar|*.bin) TAR_FILE="$arg" ;;
     *) echo "Unknown argument: $arg"; echo "Usage: $0 [--logs] [--verify] [--restore] [--commit]"; exit 1 ;;
   esac
@@ -44,6 +47,8 @@ if curl -sf --max-time 1 "http://$DONGLE_IP/cgi-bin/getversion.cgi" >/dev/null 2
   STARTED_ON_DONGLE=1
 fi
 echo "==> Wi-Fi interface: $WIFI_DEV (started on dongle AP: $STARTED_ON_DONGLE)"
+echo "==> SSID: $DONGLE_SSID"
+echo "    Default smartBOX-8F47 is one EKIY unit. If your dongle broadcasts a different name, re-run with DONGLE_SSID set to that name."
 
 restore_wifi() {
   if [ "$STARTED_ON_DONGLE" -eq 0 ]; then
@@ -155,7 +160,7 @@ if [ "$COMMIT" -eq 1 ]; then
       echo "==> Install succeeded! Waiting 2s then rebooting dongle..."
       sleep 2
       curl -sf --max-time 5 "http://$DONGLE_IP/cgi-bin/reboot.cgi" >/dev/null 2>&1 || true
-      echo "==> Reboot triggered! Plug into your Kia Sportage NQ5 to see the new splash screen."
+      echo "==> Reboot triggered. Plug the dongle back into the car to see the new screen."
       ;;
     *)
       echo "ERROR: Unexpected submition.cgi response: $SUB_RESP"
@@ -165,5 +170,5 @@ if [ "$COMMIT" -eq 1 ]; then
 else
   echo "==> DRY-RUN COMPLETE: Upload + MD5 check succeeded on the dongle (nothing installed yet)."
   echo "    Run with --commit to install and reboot:"
-  echo "    $0 $( [ "$TAR_FILE" = "$SCRIPT_DIR/dist/stock_restore_ax1800m.tar" ] && printf '%s ' '--restore' )--commit"
+  echo "    $0 $( [ "$TAR_FILE" = "$SCRIPT_DIR/dist/stock.tar" ] && printf '%s ' '--restore' )--commit"
 fi

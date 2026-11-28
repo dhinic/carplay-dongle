@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a custom 1920x720 waiting-screen firmware tar for AX1800M (suding) CarPlay dongles."""
+"""Build a waiting-screen firmware tar for an AX1800M (SuDing) CarPlay dongle."""
 
 import argparse
 import ctypes
@@ -35,15 +35,16 @@ KIA_PATH = (
 
 
 def render_default_kia_splash(out_png: Path, caption: str = "Connecting CarPlay\u2026") -> None:
-    logo_w = 432.0
+    logo_w = 432.0 * WIDTH / 1920.0
     scale = logo_w / 24.0
     tx = (WIDTH - logo_w) / 2.0
-    ty = 318.0 - 12.0 * scale
+    ty = 318.0 * HEIGHT / 720.0 - 12.0 * scale
 
     caption_el = ""
     if caption:
+        caption_y = round(448 * HEIGHT / 720)
         caption_el = (
-            f'<text x="{WIDTH / 2}" y="448" text-anchor="middle" '
+            f'<text x="{WIDTH / 2}" y="{caption_y}" text-anchor="middle" '
             'fill="#8E8E93" font-family="Helvetica Neue, -apple-system, Arial, sans-serif" '
             f'font-size="25" font-weight="400" letter-spacing="1.2">{caption}</text>'
         )
@@ -65,7 +66,7 @@ def normalize_input_image(src: Path, dst: Path) -> None:
     with Image.open(src) as im:
         im = im.convert("RGB")
         if im.size != (WIDTH, HEIGHT):
-            # Fit inside 1920x720 on pure black without stretching aspect ratio
+            # Fit inside the target frame on pure black without stretching aspect ratio
             canvas = Image.new("RGB", (WIDTH, HEIGHT), (0, 0, 0))
             im.thumbnail((WIDTH, HEIGHT), Image.Resampling.LANCZOS)
             canvas.paste(im, ((WIDTH - im.width) // 2, (HEIGHT - im.height) // 2))
@@ -96,7 +97,7 @@ def parse_annexb_nals(data: bytes) -> list[tuple[int, bytes]]:
 
 
 def encode_dongle_h264(png_path: Path) -> bytes:
-    """Encode a single 1920x720 High@L3.1 IDR frame matching ScreenRecord's ui_000.h264 layout."""
+    """Encode one High@L3.1 IDR frame matching ScreenRecord's ui_000.h264 layout."""
     with tempfile.NamedTemporaryFile(suffix=".h264") as tmp:
         subprocess.run(
             [
@@ -153,7 +154,7 @@ def sim_suding_check_md5(h264_bytes: bytes, md5_file_bytes: bytes) -> bool:
 
 def patch_libsdcommon(orig: bytes) -> bytes:
     """In-place replace '/tmp/h264/' + '%s/uires%dx%d/' -> '/usr/data/' + '%s/lib/u%dx%d/'."""
-    # shortcut: hardcoded to 1920x720 Kia NQ5 subdir u1920x720, add u<W>x<H> if moving dongle to another car
+    # Path strings are fixed width. The WxH numbers are filled in at runtime by the dongle.
     old_base = b"/tmp/h264/\x00\x00"
     new_base = b"/usr/data/\x00\x00"
     old_fmt = b"%s/uires%dx%d/\x00\x00"
@@ -191,10 +192,16 @@ def add_gnu_member(tf: tarfile.TarFile, name: str, data: bytes | None, mtime: in
 
 
 def main() -> None:
+    global WIDTH, HEIGHT
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--image", type=Path, help="Custom image to use instead of the generated Kia splash")
-    ap.add_argument("--caption", default="Connecting CarPlay\u2026", help="Subtitle under Kia logo (empty string for none)")
+    ap.add_argument("--image", type=Path, help="Picture to show. Default is a Kia splash.")
+    ap.add_argument("--caption", default="Connecting CarPlay\u2026", help="Subtitle under the default logo (empty string for none)")
+    ap.add_argument("--width", type=int, default=WIDTH, help="Screen width. Must match the car (default 1920).")
+    ap.add_argument("--height", type=int, default=HEIGHT, help="Screen height. Must match the car (default 720).")
     args = ap.parse_args()
+    if args.width < 2 or args.height < 2 or args.width % 2 or args.height % 2:
+        raise SystemExit("Width and height must be even and at least 2.")
+    WIDTH, HEIGHT = args.width, args.height
 
     if not VENDOR_TAR.is_file():
         raise SystemExit(
@@ -210,7 +217,7 @@ def main() -> None:
     assets_dir.mkdir(exist_ok=True)
     dist_dir.mkdir(exist_ok=True)
 
-    splash_png = assets_dir / "splash_1920x720.png"
+    splash_png = assets_dir / f"splash_{WIDTH}x{HEIGHT}.png"
     if args.image:
         normalize_input_image(args.image, splash_png)
     else:
@@ -225,16 +232,16 @@ def main() -> None:
     assert h264_bytes[sps_pps_len : sps_pps_len + 5] in (b"\x00\x00\x00\x01\x65", b"\x00\x00\x00\x01\x25")
     assert sim_suding_check_md5(h264_bytes, h264_md5), "SuDing signed-char MD5 check failed!"
 
-    # Self-check 2: decode H.264 stream back to PNG and verify exact 1920x720 frame
+    # Self-check 2: decode the H.264 stream back to PNG and verify the frame size
     h264_out = dist_dir / "ui_000.h264"
-    decoded_png = dist_dir / "decoded_verify_1920x720.png"
+    decoded_png = dist_dir / "decoded.png"
     h264_out.write_bytes(h264_bytes)
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(h264_out), str(decoded_png)], check=True)
     with Image.open(decoded_png) as dec_im:
         assert dec_im.size == (WIDTH, HEIGHT), f"Decoded frame size mismatch: {dec_im.size}"
 
-    # Build GNU tar with patched libSdCommon.so + u1920x720/{ui_000.h264, ui_000.md5}
-    out_tar = dist_dir / "kia_splash_ax1800m.tar"
+    # Patched libSdCommon.so plus u{W}x{H}/ui_000.h264 and ui_000.md5
+    out_tar = dist_dir / "screen.tar"
     with tarfile.open(fileobj=io.BytesIO(vendor_bytes), mode="r:") as src_tf, \
          tarfile.open(out_tar, mode="w:", format=tarfile.GNU_FORMAT) as dst_tf:
         mtime = 1791449869
@@ -259,7 +266,7 @@ def main() -> None:
         names = chk_tf.getnames()
         assert all(not n.startswith(("PaxHeader", "._", "/")) and ".." not in n for n in names), names
 
-    restore_tar = dist_dir / "stock_restore_ax1800m.tar"
+    restore_tar = dist_dir / "stock.tar"
     shutil.copyfile(VENDOR_TAR, restore_tar)
 
     print(f"Splash PNG:      {splash_png} ({WIDTH}x{HEIGHT})")
